@@ -1,0 +1,109 @@
+services:
+  postgres:
+    container_name: mesync-postgres
+    image: postgres:17-alpine
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U postgres -d postgres" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    volumes:
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - mesync-network
+    restart: unless-stopped
+
+  keycloak:
+    container_name: mesync-keycloak
+    #image: quay.io/keycloak/keycloak:26.5.2
+    image: mesync/keycloak:26.5.2
+    build:
+        context: ./keycloak
+        dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_DB: postgres
+      KC_DB_URL_HOST: postgres
+      KC_DB_URL_PORT: 5432
+      KC_DB_URL_DATABASE: keycloak
+      KC_DB_USERNAME: keycloak_user
+      KC_DB_PASSWORD: keycloak_pass
+
+      # Чтобы Keycloak корректно работал за прокси (или просто не ругался на http)
+      KC_PROXY_HEADERS: xforwarded
+      KC_HOSTNAME_STRICT: "false"
+      KC_HTTP_ENABLED: "true"
+
+      KC_HEALTH_ENABLED: "true"
+      KC_LOG_LEVEL: info
+    volumes:
+      - ./keycloak/import:/opt/keycloak/data/import:ro
+      - ./keycloak/export:/tmp/keycloak-export
+    # Для экспорта realm.json закомментировать строчки start-dev и --import-realm
+    # И раскомментировать остальные строчки ниже. realm.json будет экспортирован в папку keycloak/export.
+    command:
+      - start-dev
+      - --import-realm
+#      - export
+#      - --dir
+#      - /tmp/keycloak-export
+#      - --users
+#      - realm_file
+#      - --realm
+#      - mesync-test
+    healthcheck:
+      test: [ "CMD-SHELL", "{ printf 'HEAD /health/ready HTTP/1.0\r\n\r\n' >&0; grep 'HTTP/1.0 200'; } 0<>/dev/tcp/localhost/9000" ]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    networks:
+      - mesync-network
+    restart: unless-stopped
+
+  redis:
+    container_name: mesync-redis
+    image: redis:8.4.0-alpine
+    ports:
+      - "127.0.0.1:6379:6379"
+    command:
+      - redis-server
+      - --requirepass
+      - supersecret123
+      - --appendonly
+      - "no"
+      - --save
+      - ""
+      - --maxmemory
+      - 64mb
+      - --maxmemory-policy
+      - allkeys-lru
+    healthcheck:
+      test: [ "CMD", "redis-cli", "-a", "supersecret123", "ping" ]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    networks:
+      - mesync-network  
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+    name: mesync-postgres-data
+
+networks:
+  mesync-network:
